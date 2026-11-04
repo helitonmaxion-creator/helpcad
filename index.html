@@ -6,7 +6,6 @@
 <title>HELPCAD — Indicador de Capacidade de Estoque</title>
 <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Rajdhani:wght@400;500;600;700&family=Share+Tech+Mono&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>
 :root {
   --verde:#00ff88;--amarelo:#ffcc00;--vermelho:#ff3333;--azul:#00d4ff;
@@ -498,21 +497,21 @@ td.destaque{font-family:'Orbitron',monospace;font-weight:700;}
 
 <script>
 // ============================================================
-// SUPABASE — credenciais lidas do config.js (local, seguro)
+// HELPCAD SERVER API — Substitui Supabase
 // ============================================================
 const _CFG = window.HELPCAD_CONFIG || {};
-const SUPABASE_URL  = _CFG.SUPABASE_URL  || '';
-const SUPABASE_ANON = _CFG.SUPABASE_ANON || '';
-const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON);
+const API_KEY = _CFG.API_KEY || '';
 const CREDENCIAIS = { usuario: (_CFG.USUARIO || '').toLowerCase(), senha: _CFG.SENHA || '' };
 
-// Verifica se config foi injetado
-if (!_CFG.SUPABASE_URL) {
+let API_URL = _CFG.API_URL || '';
+
+if (!API_KEY) {
   document.addEventListener('DOMContentLoaded', () => {
     const ls = document.getElementById('loginScreen');
-    if(ls) ls.innerHTML += '<div style="position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:rgba(255,0,0,.15);border:1px solid #ff3333;border-radius:8px;padding:12px 24px;color:#ff6666;font-family:monospace;font-size:12px;text-align:center;z-index:9999;">⚠ config.js não carregado — abra pelo loader.html</div>';
+    if(ls) ls.innerHTML += '<div style="position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:rgba(255,0,0,.15);border:1px solid #ff3333;border-radius:8px;padding:12px 24px;color:#ff6666;font-family:monospace;font-size:12px;text-align:center;z-index:9999;">⚠ config.js não carregado ou API_KEY ausente</div>';
   });
 }
+
 let CFG = { longCap:700, longLim:600, longEstMax:700, curtaCap:1500, curtaLim:1400, curtaEstMax:1500, diversosCap:700, diversosLim:600, diversosEstMax:700 };
 let USUARIO_ID = null;
 
@@ -529,7 +528,36 @@ function setSyncBadge(state, label) {
   b.textContent = s.text;
 }
 
-// ===== LOGIN =====
+// Helper para requisições HTTP autenticadas
+async function apiFetch(endpoint, options = {}) {
+  const headers = { 'X-API-Key': API_KEY, ...(options.headers || {}) };
+  const res = await fetch(`${API_URL}${endpoint}`, { ...options, headers });
+  if (!res.ok) {
+    const errTxt = await res.text();
+    throw new Error(`HTTP ${res.status}: ${errTxt}`);
+  }
+  if (res.headers.get('content-type')?.includes('application/json')) {
+    return res.json();
+  }
+  return res.text();
+}
+
+// Busca o IP dinâmico do arquivo ip.txt se API_URL estiver vazio
+async function initApiUrl() {
+  if (API_URL) return;
+  try {
+    const res = await fetch('https://raw.githubusercontent.com/helitonmaxion-creator/dnsresolver/main/ip.txt');
+    const text = await res.text();
+    const ip_port = text.trim();
+    if (ip_port && ip_port.includes(':')) {
+      API_URL = `http://${ip_port}`;
+    }
+  } catch (e) {
+    console.error("Erro ao buscar IP dinâmico:", e);
+  }
+  if (!API_URL) API_URL = 'http://localhost:8080';
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   const lp = document.getElementById('loginPass');
   const lu = document.getElementById('loginUser');
@@ -552,18 +580,15 @@ async function fazerLogin() {
   btn.disabled = true; btn.textContent = 'CONECTANDO...';
   loader.style.display = 'block';
   try {
-    let { data: usuarios } = await sb.from('usuarios').select('id').eq('username','helpcad').limit(1);
-    if (!usuarios || usuarios.length === 0) {
-      const { data: novo } = await sb.from('usuarios').insert({username:'helpcad',nome_completo:'HELPCAD Logística'}).select('id').single();
-      USUARIO_ID = novo.id;
-    } else { USUARIO_ID = usuarios[0].id; }
+    await initApiUrl();
+    USUARIO_ID = 1; // O novo servidor é global, não requer ID de usuário
     await carregarConfig();
     document.getElementById('loginScreen').style.display = 'none';
     document.getElementById('mainApp').style.display = 'block';
     initSelects();
     await atualizarDashboard();
     animGauges();
-    showToast('✔ Conectado ao servidor Supabase!');
+    showToast('✔ Conectado ao servidor HELPCAD!');
   } catch(err) {
     errEl.textContent = '⚠ Erro de conexão: ' + err.message;
     errEl.style.display = 'block';
@@ -584,20 +609,19 @@ function fazerLogout() {
   document.getElementById('loginLoader').style.display = 'none';
 }
 
-// ===== CONFIG SUPABASE =====
 async function carregarConfig() {
   try {
-    const { data } = await sb.from('configuracoes').select('*').eq('usuario_id', USUARIO_ID).single();
+    const data = await apiFetch('/api/config');
     if (data) {
-      CFG = { longCap: data.long_cap, longLim: data.long_lim, longEstMax: data.long_est_max,
-              curtaCap: data.curta_cap, curtaLim: data.curta_lim, curtaEstMax: data.curta_est_max,
+      CFG = { longCap: data.long_cap||700, longLim: data.long_lim||600, longEstMax: data.long_est_max||700,
+              curtaCap: data.curta_cap||1500, curtaLim: data.curta_lim||1400, curtaEstMax: data.curta_est_max||1500,
               diversosCap: data.diversos_cap||700, diversosLim: data.diversos_lim||600, diversosEstMax: data.diversos_est_max||700 };
     }
-  } catch(e) { /* usa defaults */ }
+  } catch(e) { console.warn('Configuração padrão carregada:', e.message); }
 }
 
 // ============================================================
-// UTILITÁRIOS
+// UTILITÁRIOS E INTERFACE
 // ============================================================
 const meses = ['','Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
 
@@ -624,9 +648,6 @@ function showToast(msg, ok=true) {
   setTimeout(()=>t.classList.remove('show'), 3000);
 }
 
-// ============================================================
-// TABS
-// ============================================================
 function showTab(name) {
   document.querySelectorAll('.tab-content').forEach(t=>t.classList.remove('active'));
   document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));
@@ -638,9 +659,6 @@ function showTab(name) {
   if(name==='config') exibirConfig();
 }
 
-// ============================================================
-// GAUGE (Velocímetro)
-// ============================================================
 let animL={cur:0,tgt:0}, animC={cur:0,tgt:0}, animD={cur:0,tgt:0};
 
 function drawGauge(id, pct, color) {
@@ -649,12 +667,8 @@ function drawGauge(id, pct, color) {
   ctx.clearRect(0,0,W,H);
   const cx=W/2, cy=H-38, r=Math.min(W,H*1.4)*0.42;
   const sa=Math.PI, arc=Math.min(Math.max(pct,0),1);
-
-  // Fundo
   ctx.beginPath(); ctx.arc(cx,cy,r,sa,0);
   ctx.lineWidth=14; ctx.strokeStyle='rgba(255,255,255,.07)'; ctx.lineCap='round'; ctx.stroke();
-
-  // Arco colorido
   if(arc>0.01){
     const ea=sa+arc*Math.PI;
     const g=ctx.createLinearGradient(cx+Math.cos(sa)*r,cy+Math.sin(sa)*r,cx+Math.cos(ea)*r,cy+Math.sin(ea)*r);
@@ -666,8 +680,6 @@ function drawGauge(id, pct, color) {
     ctx.beginPath(); ctx.arc(cx,cy,r,sa,ea);
     ctx.lineWidth=26; ctx.strokeStyle=color+'1a'; ctx.lineCap='round'; ctx.stroke();
   }
-
-  // Marcas + labels
   [0,.25,.5,.75,1].forEach((t,i)=>{
     const a=Math.PI+t*Math.PI;
     ctx.beginPath();
@@ -677,8 +689,6 @@ function drawGauge(id, pct, color) {
     ctx.fillStyle='rgba(255,255,255,.3)'; ctx.font='8px Rajdhani'; ctx.textAlign='center';
     ctx.fillText(['0','25','50','75','100'][i]+'%',cx+Math.cos(a)*(r-30),cy+Math.sin(a)*(r-30));
   });
-
-  // Agulha
   const na=Math.PI+arc*Math.PI, nx=cx+Math.cos(na)*(r-14), ny=cy+Math.sin(na)*(r-14);
   ctx.shadowColor=color; ctx.shadowBlur=10;
   ctx.beginPath(); ctx.moveTo(cx,cy); ctx.lineTo(nx,ny);
@@ -702,14 +712,10 @@ function exibirConfig(){
   document.getElementById('cfgDiversosLim').value=CFG.diversosLim;
 }
 
-// Paletas por setor (normal / alerta / crítico)
 const PALETTE = {
-  long:  { normal:'#00ff88', alerta:'#ffcc00', critico:'#ff3333',
-            grad0:'#00d4ff', grad1:'#00ff88',  glow:'rgba(0,212,255,' },
-  curta: { normal:'#a78bfa', alerta:'#ffcc00', critico:'#ff3333',
-            grad0:'#c4b5fd', grad1:'#7c3aed',  glow:'rgba(167,139,250,' },
-  diversos: { normal:'#fb923c', alerta:'#ffcc00', critico:'#ff3333',
-            grad0:'#fdba74', grad1:'#c2410c',  glow:'rgba(251,146,60,' },
+  long:  { normal:'#00ff88', alerta:'#ffcc00', critico:'#ff3333', grad0:'#00d4ff', grad1:'#00ff88',  glow:'rgba(0,212,255,' },
+  curta: { normal:'#a78bfa', alerta:'#ffcc00', critico:'#ff3333', grad0:'#c4b5fd', grad1:'#7c3aed',  glow:'rgba(167,139,250,' },
+  diversos: { normal:'#fb923c', alerta:'#ffcc00', critico:'#ff3333', grad0:'#fdba74', grad1:'#c2410c',  glow:'rgba(251,146,60,' },
 };
 
 function getColorSector(st, sector) {
@@ -729,13 +735,9 @@ function drawGaugeSector(id, pct, color, sector) {
   if(arc>0.01){
     const ea=sa+arc*Math.PI;
     const g=ctx.createLinearGradient(cx+Math.cos(sa)*r,cy+Math.sin(sa)*r,cx+Math.cos(ea)*r,cy+Math.sin(ea)*r);
-    if(pct<0.6){
-      g.addColorStop(0, p.grad0); g.addColorStop(1, p.grad1);
-    } else if(pct<0.85){
-      g.addColorStop(0, p.grad0); g.addColorStop(.5,'#ffcc00'); g.addColorStop(1,'#ff8800');
-    } else {
-      g.addColorStop(0,'#ffaa00'); g.addColorStop(.5,'#ff5500'); g.addColorStop(1,'#ff1111');
-    }
+    if(pct<0.6){ g.addColorStop(0, p.grad0); g.addColorStop(1, p.grad1); }
+    else if(pct<0.85){ g.addColorStop(0, p.grad0); g.addColorStop(.5,'#ffcc00'); g.addColorStop(1,'#ff8800'); }
+    else { g.addColorStop(0,'#ffaa00'); g.addColorStop(.5,'#ff5500'); g.addColorStop(1,'#ff1111'); }
     ctx.beginPath(); ctx.arc(cx,cy,r,sa,ea); ctx.lineWidth=14;
     ctx.strokeStyle=g; ctx.lineCap='round'; ctx.stroke();
     ctx.beginPath(); ctx.arc(cx,cy,r,sa,ea); ctx.lineWidth=26;
@@ -774,16 +776,12 @@ function animGauges(){
   requestAnimationFrame(animGauges);
 }
 
-// ============================================================
-// DASHBOARD
-// ============================================================
 async function atualizarDashboard() {
   let longEst = CFG.longCap*0.41, curtaEst = CFG.curtaCap*0.66, diversosEst = CFG.diversosCap*0.5;
   let ultimoReg = null;
   if (USUARIO_ID) {
     try {
-      const { data, error } = await sb.from('lancamentos').select('*').eq('usuario_id',USUARIO_ID).order('data',{ascending:false}).limit(1);
-      if(error) throw error;
+      const data = await apiFetch('/api/lancamentos?order=desc&limit=1');
       if (data && data.length) {
         ultimoReg = data[0];
         longEst = Number(data[0].long_estoque);
@@ -792,20 +790,17 @@ async function atualizarDashboard() {
       }
     } catch(e) { console.error('Erro dashboard:', e.message); }
   }
-  const cfg = CFG;
 
   const pctL=longEst/CFG.longCap, pctC=curtaEst/CFG.curtaCap;
   const stL=getStatus(longEst,CFG.longCap,CFG.longLim);
   const stC=getStatus(curtaEst,CFG.curtaCap,CFG.curtaLim);
-  const colL=getColor(stL), colC=getColor(stC);
-
   const pctD=diversosEst/CFG.diversosCap;
   const stD=getStatus(diversosEst,CFG.diversosCap,CFG.diversosLim);
   animL.tgt=pctL; animC.tgt=pctC; animD.tgt=pctD;
 
-  const colLSect = getColorSector ? getColorSector(stL,'long') : colL;
-  const colCSect = getColorSector ? getColorSector(stC,'curta') : colC;
-  const colDSect = getColorSector ? getColorSector(stD,'diversos') : '#fb923c';
+  const colLSect = getColorSector(stL,'long');
+  const colCSect = getColorSector(stC,'curta');
+  const colDSect = getColorSector(stD,'diversos');
   document.getElementById('pctLong').textContent=Math.round(pctL*100)+'%';
   document.getElementById('pctLong').style.color=colLSect;
   document.getElementById('pctCurta').textContent=Math.round(pctC*100)+'%';
@@ -841,15 +836,11 @@ async function atualizarDashboard() {
     if(st==='normal'){
       sl.textContent='✔ SETOR LIBERADO';
       sl.style.cssText=`background:${normColor}.08);color:${normText};border:1px solid ${normColor}.3);text-shadow:0 0 15px ${normColor}.5);`;
-      cd.className='card';
-      cd.style.borderColor=normColor+'0.35)';
-      cd.style.boxShadow=`0 0 35px ${normColor}0.08)`;
+      cd.className='card'; cd.style.borderColor=normColor+'0.35)'; cd.style.boxShadow=`0 0 35px ${normColor}0.08)`;
     } else if(st==='alerta'){
-      sl.textContent='⚠ SETOR EM ATENÇÃO';sl.classList.add('atencao');
-      cd.className='card'; cd.style.borderColor=''; cd.style.boxShadow='';
+      sl.textContent='⚠ SETOR EM ATENÇÃO';sl.classList.add('atencao'); cd.className='card';
     } else {
-      sl.textContent='✖ SETOR BLOQUEADO';sl.classList.add('bloqueado');
-      cd.className='card bloqueado'; cd.style.borderColor=''; cd.style.boxShadow='';
+      sl.textContent='✖ SETOR BLOQUEADO';sl.classList.add('bloqueado'); cd.className='card bloqueado';
     }
   }
   applySetor('cardLong','statusLong',stL,'long');
@@ -861,41 +852,28 @@ async function atualizarDashboard() {
   const pior=(stL==='critico'||stC==='critico'||stD==='critico')?'critico':(stL==='alerta'||stC==='alerta'||stD==='alerta')?'alerta':'normal';
   const gEl=document.getElementById('kpiGargalo');
   const g=[];
-  if(stL!=='normal')g.push('LONGARINAS');
-  if(stC!=='normal')g.push('CURTAS');
-  if(stD!=='normal')g.push('DIVERSOS');
+  if(stL!=='normal')g.push('LONGARINAS'); if(stC!=='normal')g.push('CURTAS'); if(stD!=='normal')g.push('DIVERSOS');
   gEl.textContent=g.length?g.join(' + '):'NENHUM';
   gEl.className='kpi-value '+(g.length?'dv':'dg');
 
   const st_el=document.getElementById('statusText');
   if(pior==='critico'){
-    const s=stL==='critico'?'LONGARINAS':'CURTAS';
-    st_el.textContent=`⚠ ATENÇÃO! SETOR ${s} CRÍTICO`;
-    st_el.style.color='#ff3333'; st_el.style.textShadow='0 0 20px rgba(255,0,0,.7)';
+    st_el.textContent=`⚠ ATENÇÃO! SETOR CRÍTICO`; st_el.style.color='#ff3333'; st_el.style.textShadow='0 0 20px rgba(255,0,0,.7)';
   }else if(pior==='alerta'){
-    const s=stL==='alerta'?'LONGARINAS':'CURTAS';
-    st_el.textContent=`⚠ ALERTA — SETOR ${s} EM ATENÇÃO`;
-    st_el.style.color='#ffcc00'; st_el.style.textShadow='0 0 20px rgba(255,200,0,.7)';
+    st_el.textContent=`⚠ ALERTA — SETOR EM ATENÇÃO`; st_el.style.color='#ffcc00'; st_el.style.textShadow='0 0 20px rgba(255,200,0,.7)';
   }else{
-    st_el.textContent='✔ TODOS OS SETORES OPERANDO NORMALMENTE';
-    st_el.style.color='#00ff88'; st_el.style.textShadow='0 0 20px rgba(0,255,136,.7)';
+    st_el.textContent='✔ TODOS OS SETORES OPERANDO NORMALMENTE'; st_el.style.color='#00ff88'; st_el.style.textShadow='0 0 20px rgba(0,255,136,.7)';
   }
 
-  // Atualizar último lançamento no painel de lançamento
   const ulEl = document.getElementById('ultimoLanc');
   if(ulEl){
     if(ultimoReg){
       const d = ultimoReg.data.split('-');
       ulEl.textContent = `${d[2]}/${d[1]}/${d[0]} — L: ${fmt(ultimoReg.long_estoque)} C: ${fmt(ultimoReg.curta_estoque)} D: ${fmt(ultimoReg.diversos_estoque||0)}`;
-    } else {
-      ulEl.textContent = 'Nenhum lançamento encontrado';
-    }
+    } else { ulEl.textContent = 'Nenhum lançamento encontrado'; }
   }
 }
 
-// ============================================================
-// LANÇAMENTO DIÁRIO
-// ============================================================
 async function lancarDado(){
   const dia=parseInt(document.getElementById('inDia').value);
   const mes=parseInt(document.getElementById('inMes').value);
@@ -908,21 +886,14 @@ async function lancarDado(){
   const dataStr=`${ano}-${String(mes).padStart(2,'0')}-${String(dia).padStart(2,'0')}`;
   setSyncBadge('syncing','⟳ SALVANDO');
   try {
-    await sb.from('lancamentos').upsert({
-      usuario_id: USUARIO_ID, data: dataStr, long_estoque: longV, curta_estoque: curtaV, diversos_estoque: diversosV
-    },{ onConflict:'usuario_id,data' });
+    await apiFetch('/api/lancamentos', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: dataStr, long_estoque: longV, curta_estoque: curtaV, diversos_estoque: diversosV })
+    });
     setSyncBadge('ok','● ONLINE');
-    document.getElementById('ultimoLanc').textContent=
-      `${String(dia).padStart(2,'0')}/${String(mes).padStart(2,'0')}/${ano} — L:${fmt(longV)} C:${fmt(curtaV)} D:${fmt(diversosV)}`;
-    const pctL=Math.round(longV/CFG.longCap*100);
-    const pctC=Math.round(curtaV/CFG.curtaCap*100);
-    document.getElementById('previewContent').innerHTML=
-      `📅 Data: <span style="color:var(--azul)">${String(dia).padStart(2,'0')}/${String(mes).padStart(2,'0')}/${ano}</span><br>`+
-      `🔩 Longarinas: <span style="color:#00ff88">${fmt(longV)}</span> → <span style="color:${getColor(getStatus(longV,CFG.longCap,CFG.longLim))}">${pctL}% ocupação</span><br>`+
-      `📦 Curtas: <span style="color:var(--azul)">${fmt(curtaV)}</span> → <span style="color:${getColor(getStatus(curtaV,CFG.curtaCap,CFG.curtaLim))}">${pctC}% ocupação</span><br>`+
-      `🏭 Comp. Estruturais: <span style="color:#fb923c">${fmt(diversosV)}</span> → <span style="color:${getColor(getStatus(diversosV,CFG.diversosCap,CFG.diversosLim))}">${Math.round(diversosV/CFG.diversosCap*100)}% ocupação</span>`;
-    document.getElementById('previewCard').style.display='block';
-    showToast(`✔ Lançamento ${String(dia).padStart(2,'0')}/${String(mes).padStart(2,'0')}/${ano} salvo no servidor!`);
+    document.getElementById('ultimoLanc').textContent=`${String(dia).padStart(2,'0')}/${String(mes).padStart(2,'0')}/${ano} — L:${fmt(longV)} C:${fmt(curtaV)} D:${fmt(diversosV)}`;
+    showToast(`✔ Lançamento salvo no servidor!`);
     atualizarDashboard();
   } catch(err){ setSyncBadge('error','✖ ERRO'); showToast('⚠ Erro ao salvar: '+err.message,false); }
 }
@@ -935,248 +906,113 @@ async function limparMes(){
   const fim=`${ano}-${String(mes).padStart(2,'0')}-31`;
   setSyncBadge('syncing','⟳ APAGANDO');
   try {
-    await sb.from('lancamentos').delete().eq('usuario_id',USUARIO_ID).gte('data',inicio).lte('data',fim);
+    await apiFetch(`/api/lancamentos?inicio=${inicio}&fim=${fim}`, { method: 'DELETE' });
     setSyncBadge('ok','● ONLINE');
     showToast(`🗑 Dados de ${meses[mes]}/${ano} apagados.`);
+    atualizarDashboard();
   } catch(err){ setSyncBadge('error','✖ ERRO'); showToast('⚠ Erro: '+err.message,false); }
 }
 
-// ============================================================
-// HISTÓRICO
-// ============================================================
 let chartInst = null;
 
 async function renderHistorico(){
   const mes=parseInt(document.getElementById('histMes').value);
   const ano=parseInt(document.getElementById('histAno').value);
-
-  // Calcular último dia real do mês
   const ultimoDia = new Date(ano, mes, 0).getDate();
   const inicio=`${ano}-${String(mes).padStart(2,'0')}-01`;
   const fim=`${ano}-${String(mes).padStart(2,'0')}-${String(ultimoDia).padStart(2,'0')}`;
 
   const dias=[], valsL=[], valsC=[], valsD=[];
-
-  if(!USUARIO_ID){
-    document.getElementById('tabelaHist').innerHTML='<div class="empty-state">Faça login para visualizar os dados.</div>';
-    return;
-  }
+  if(!USUARIO_ID){ document.getElementById('tabelaHist').innerHTML='<div class="empty-state">Faça login para visualizar os dados.</div>'; return; }
 
   setSyncBadge('syncing','⟳ BUSCANDO');
   try {
-    const { data: registros, error } = await sb.from('lancamentos').select('*').eq('usuario_id',USUARIO_ID)
-      .gte('data',inicio).lte('data',fim).order('data',{ascending:true});
-    if(error) throw error;
+    const registros = await apiFetch(`/api/lancamentos?inicio=${inicio}&fim=${fim}&order=asc`);
     if(registros) registros.forEach(r=>{
       dias.push(parseInt(r.data.split('-')[2]));
-      valsL.push(Number(r.long_estoque));
-      valsC.push(Number(r.curta_estoque));
-      valsD.push(Number(r.diversos_estoque||0));
+      valsL.push(Number(r.long_estoque)); valsC.push(Number(r.curta_estoque)); valsD.push(Number(r.diversos_estoque||0));
     });
     setSyncBadge('ok','● ONLINE');
   } catch(e){
     setSyncBadge('error','✖ ERRO');
-    document.getElementById('tabelaHist').innerHTML=`<div class="empty-state">Erro ao buscar dados: ${e.message}</div>`;
-    return;
+    document.getElementById('tabelaHist').innerHTML=`<div class="empty-state">Erro ao buscar dados: ${e.message}</div>`; return;
   }
 
   if(!dias.length){
-    document.getElementById('tabelaHist').innerHTML='<div class="empty-state">Nenhum lançamento registrado para '+meses[mes]+'/'+ano+'.<br>Faça lançamentos na aba LANÇAMENTO DIÁRIO.</div>';
-    if(chartInst){chartInst.destroy();chartInst=null;}
-    ['hMaxL','hMinL','hAvgL','hMaxC','hMinC','hAvgC'].forEach(id=>document.getElementById(id).textContent='--');
-    return;
+    document.getElementById('tabelaHist').innerHTML='<div class="empty-state">Nenhum lançamento registrado para '+meses[mes]+'/'+ano+'.</div>';
+    if(chartInst){chartInst.destroy();chartInst=null;} return;
   }
 
-  // Stats
   const maxL=Math.max(...valsL),minL=Math.min(...valsL),avgL=valsL.reduce((a,b)=>a+b,0)/valsL.length;
   const maxC=Math.max(...valsC),minC=Math.min(...valsC),avgC=valsC.reduce((a,b)=>a+b,0)/valsC.length;
-  const maxD=Math.max(...valsD),minD=Math.min(...valsD);
   const valsTotal=dias.map((_,i)=>valsL[i]+valsC[i]+valsD[i]);
-  document.getElementById('hMaxL').textContent=fmt(maxL);
-  document.getElementById('hMinL').textContent=fmt(minL);
-  document.getElementById('hAvgL').textContent=fmt(Math.round(avgL));
-  document.getElementById('hMaxC').textContent=fmt(maxC);
-  document.getElementById('hMinC').textContent=fmt(minC);
-  document.getElementById('hAvgC').textContent=fmt(Math.round(avgC));
+  
+  document.getElementById('hMaxL').textContent=fmt(maxL); document.getElementById('hMinL').textContent=fmt(minL); document.getElementById('hAvgL').textContent=fmt(Math.round(avgL));
+  document.getElementById('hMaxC').textContent=fmt(maxC); document.getElementById('hMinC').textContent=fmt(minC); document.getElementById('hAvgC').textContent=fmt(Math.round(avgC));
 
-  // Gráfico
   const labels=dias.map(d=>'Dia '+String(d).padStart(2,'0'));
-  const capLArr=dias.map(()=>CFG.longCap);
-  const capCArr=dias.map(()=>CFG.curtaCap);
-
   if(chartInst) chartInst.destroy();
   const ctx2=document.getElementById('chartHistorico').getContext('2d');
   chartInst=new Chart(ctx2,{
-    type:'line',
-    data:{
-      labels,
-      datasets:[
-        {label:'Longarinas',data:valsL,borderColor:'#00d4ff',backgroundColor:'rgba(0,212,255,.08)',borderWidth:2.5,pointRadius:5,pointBackgroundColor:'#00ff88',tension:.3,fill:true},
-        {label:'Curtas',data:valsC,borderColor:'#a78bfa',backgroundColor:'rgba(167,139,250,.08)',borderWidth:2.5,pointRadius:5,pointBackgroundColor:'#a78bfa',tension:.3,fill:true},
-        {label:'Comp. Estruturais',data:valsD,borderColor:'#fb923c',backgroundColor:'rgba(251,146,60,.08)',borderWidth:2.5,pointRadius:5,pointBackgroundColor:'#fb923c',tension:.3,fill:true},
-        {label:'Total Geral',data:valsTotal,borderColor:'#ffffff',backgroundColor:'rgba(255,255,255,.04)',borderWidth:2,pointRadius:4,pointBackgroundColor:'#ffffff',tension:.3,fill:false,borderDash:[4,2]},
-        {label:'Cap. Física Long.',data:capLArr,borderColor:'rgba(255,150,0,.5)',borderWidth:1.5,borderDash:[6,4],pointRadius:0,tension:0,fill:false},
-        {label:'Cap. Física Curtas',data:capCArr,borderColor:'rgba(0,212,255,.35)',borderWidth:1.5,borderDash:[6,4],pointRadius:0,tension:0,fill:false},
-      ]
-    },
-    options:{
-      responsive:true,maintainAspectRatio:false,
-      interaction:{mode:'index',intersect:false},
-      plugins:{
-        legend:{labels:{color:'rgba(224,234,255,.7)',font:{family:'Rajdhani',size:12},boxWidth:18}},
-        tooltip:{
-          backgroundColor:'rgba(10,14,26,.95)',borderColor:'rgba(30,58,95,.8)',borderWidth:1,
-          titleColor:'#e0eaff',bodyColor:'#7a9cc0',padding:12,
-          callbacks:{label:ctx=>` ${ctx.dataset.label}: ${fmtN(ctx.parsed.y)} t`}
-        }
-      },
-      scales:{
-        x:{grid:{color:'rgba(30,58,95,.4)'},ticks:{color:'rgba(122,156,192,.8)',font:{family:'Share Tech Mono',size:10}}},
-        y:{grid:{color:'rgba(30,58,95,.4)'},ticks:{color:'rgba(122,156,192,.8)',font:{family:'Share Tech Mono',size:10},callback:v=>fmtN(v)+' t'}}
-      }
-    }
+    type:'line', data:{labels, datasets:[
+      {label:'Longarinas',data:valsL,borderColor:'#00d4ff',backgroundColor:'rgba(0,212,255,.08)',borderWidth:2.5,tension:.3,fill:true},
+      {label:'Curtas',data:valsC,borderColor:'#a78bfa',backgroundColor:'rgba(167,139,250,.08)',borderWidth:2.5,tension:.3,fill:true},
+      {label:'Comp. Estruturais',data:valsD,borderColor:'#fb923c',backgroundColor:'rgba(251,146,60,.08)',borderWidth:2.5,tension:.3,fill:true},
+      {label:'Total Geral',data:valsTotal,borderColor:'#ffffff',borderWidth:2,tension:.3,fill:false,borderDash:[4,2]},
+      {label:'Cap. Long.',data:dias.map(()=>CFG.longCap),borderColor:'rgba(255,150,0,.5)',borderDash:[6,4],pointRadius:0,tension:0,fill:false},
+      {label:'Cap. Curtas',data:dias.map(()=>CFG.curtaCap),borderColor:'rgba(0,212,255,.35)',borderDash:[6,4],pointRadius:0,tension:0,fill:false}
+    ]}, options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{color:'rgba(224,234,255,.7)'}},tooltip:{callbacks:{label:ctx=>` ${ctx.dataset.label}: ${fmtN(ctx.parsed.y)} t`}}}, scales:{x:{ticks:{color:'#7a9cc0'}},y:{ticks:{callback:v=>fmtN(v)+' t'}}}}
   });
 
-  // Tabela
-  const rowsL=valsL, rowsC=valsC;
   let html='<table><thead><tr><th>DIA</th><th>LONGARINAS</th><th>% LONG</th><th>ST L</th><th>CURTAS</th><th>% C</th><th>ST C</th><th>DIVERSOS</th><th>% D</th><th>TOTAL</th></tr></thead><tbody>';
   dias.forEach((d,i)=>{
     const l=valsL[i],c=valsC[i],dv=valsD[i],tot=l+c+dv;
-    const pL=Math.round(l/CFG.longCap*100), pC=Math.round(c/CFG.curtaCap*100), pD=Math.round(dv/CFG.diversosCap*100);
     const sL=getStatus(l,CFG.longCap,CFG.longLim), sC=getStatus(c,CFG.curtaCap,CFG.curtaLim), sD=getStatus(dv,CFG.diversosCap,CFG.diversosLim);
     const badgeL=sL==='normal'?'<span class="badge ok">OK</span>':sL==='alerta'?'<span class="badge at">ATE</span>':'<span class="badge cr">CRIT</span>';
     const badgeC=sC==='normal'?'<span class="badge ok">OK</span>':sC==='alerta'?'<span class="badge at">ATE</span>':'<span class="badge cr">CRIT</span>';
-    const colL2=sL==='normal'?'verde':sL==='alerta'?'amarelo':'vermelho';
-    const colC2=sC==='normal'?'verde':sC==='alerta'?'amarelo':'vermelho';
-    const colD2=sD==='normal'?'verde':sD==='alerta'?'amarelo':'vermelho';
-    const isMaxL=l===maxL?' ★':'', isMinL=l===minL?' ▼':'';
-    const isMaxC=c===maxC?' ★':'', isMinC=c===minC?' ▼':'';
-    html+=`<tr><td class="destaque">${String(d).padStart(2,'0')}</td>
-      <td class="${colL2}">${fmtN(l)} t${isMaxL}${isMinL}</td>
-      <td class="${colL2}">${pL}%</td><td>${badgeL}</td>
-      <td class="${colC2}">${fmtN(c)} t${isMaxC}${isMinC}</td>
-      <td class="${colC2}">${pC}%</td><td>${badgeC}</td>
-      <td class="${colD2}">${fmtN(dv)} t</td>
-      <td class="${colD2}">${pD}%</td>
-      <td class="destaque">${fmtN(tot)} t</td></tr>`;
+    html+=`<tr><td>${String(d).padStart(2,'0')}</td><td>${fmtN(l)} t</td><td>${Math.round(l/CFG.longCap*100)}%</td><td>${badgeL}</td><td>${fmtN(c)} t</td><td>${Math.round(c/CFG.curtaCap*100)}%</td><td>${badgeC}</td><td>${fmtN(dv)} t</td><td>${Math.round(dv/CFG.diversosCap*100)}%</td><td>${fmtN(tot)} t</td></tr>`;
   });
-  html+='</tbody></table><div style="font-size:10px;color:var(--texto2);margin-top:10px;font-family:Share Tech Mono,monospace">★ Máximo do mês &nbsp;|&nbsp; ▼ Mínimo do mês</div>';
-  document.getElementById('tabelaHist').innerHTML=html;
+  document.getElementById('tabelaHist').innerHTML=html+'</tbody></table>';
 }
 
-// ============================================================
-// CONFIGURAÇÕES
-// ============================================================
-
 async function salvarConfig(){
-  CFG.longEstMax=parseFloat(document.getElementById('cfgLongEstMax').value)||700;
-  CFG.longCap=parseFloat(document.getElementById('cfgLongCap').value)||700;
-  CFG.longLim=parseFloat(document.getElementById('cfgLongLim').value)||600;
-  CFG.curtaEstMax=parseFloat(document.getElementById('cfgCurtaEstMax').value)||1500;
-  CFG.curtaCap=parseFloat(document.getElementById('cfgCurtaCap').value)||1500;
-  CFG.curtaLim=parseFloat(document.getElementById('cfgCurtaLim').value)||1400;
-  CFG.diversosEstMax=parseFloat(document.getElementById('cfgDiversosEstMax').value)||700;
-  CFG.diversosCap=parseFloat(document.getElementById('cfgDiversosCap').value)||700;
-  CFG.diversosLim=parseFloat(document.getElementById('cfgDiversosLim').value)||600;
+  CFG.longEstMax=parseFloat(document.getElementById('cfgLongEstMax').value)||700; CFG.longCap=parseFloat(document.getElementById('cfgLongCap').value)||700; CFG.longLim=parseFloat(document.getElementById('cfgLongLim').value)||600;
+  CFG.curtaEstMax=parseFloat(document.getElementById('cfgCurtaEstMax').value)||1500; CFG.curtaCap=parseFloat(document.getElementById('cfgCurtaCap').value)||1500; CFG.curtaLim=parseFloat(document.getElementById('cfgCurtaLim').value)||1400;
+  CFG.diversosEstMax=parseFloat(document.getElementById('cfgDiversosEstMax').value)||700; CFG.diversosCap=parseFloat(document.getElementById('cfgDiversosCap').value)||700; CFG.diversosLim=parseFloat(document.getElementById('cfgDiversosLim').value)||600;
   setSyncBadge('syncing','⟳ SALVANDO');
   try {
-    await sb.from('configuracoes').upsert({
-      usuario_id: USUARIO_ID,
-      long_cap: CFG.longCap, long_lim: CFG.longLim, long_est_max: CFG.longEstMax,
-      curta_cap: CFG.curtaCap, curta_lim: CFG.curtaLim, curta_est_max: CFG.curtaEstMax,
-      diversos_cap: CFG.diversosCap, diversos_lim: CFG.diversosLim, diversos_est_max: CFG.diversosEstMax,
-      atualizado_em: new Date().toISOString()
-    },{ onConflict:'usuario_id' });
+    await apiFetch('/api/config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        long_cap: CFG.longCap, long_lim: CFG.longLim, long_est_max: CFG.longEstMax,
+        curta_cap: CFG.curtaCap, curta_lim: CFG.curtaLim, curta_est_max: CFG.curtaEstMax,
+        diversos_cap: CFG.diversosCap, diversos_lim: CFG.diversosLim, diversos_est_max: CFG.diversosEstMax
+      })
+    });
     setSyncBadge('ok','● ONLINE');
-    showToast('✔ Configurações salvas no servidor Supabase!');
+    showToast('✔ Configurações salvas no servidor!');
     atualizarDashboard();
   } catch(err){ setSyncBadge('error','✖ ERRO'); showToast('⚠ Erro: '+err.message,false); }
 }
 
-// ============================================================
-// EXPORT BACKUP
-// ============================================================
-
-// ============================================================
-// DATETIME
-// ============================================================
-// ============================================================
-// SELECTS — popular dropdowns de dia e ano
-// ============================================================
 function initSelects(){
   const now = new Date();
-
-  // Dias 01–31
-  const selDia = document.getElementById('inDia');
-  if(selDia){
-    selDia.innerHTML = '';
-    for(let i = 1; i <= 31; i++){
-      const o = document.createElement('option');
-      o.value = i;
-      o.textContent = String(i).padStart(2,'0');
-      selDia.appendChild(o);
-    }
-    selDia.value = now.getDate();
-  }
-
-  // Mês atual
-  const selMes = document.getElementById('inMes');
-  if(selMes) selMes.value = now.getMonth() + 1;
-
-  // Anos (2 anos atrás até 1 à frente)
-  const selAno = document.getElementById('inAno');
-  if(selAno){
-    selAno.innerHTML = '';
-    for(let y = now.getFullYear() - 2; y <= now.getFullYear() + 1; y++){
-      const o = document.createElement('option');
-      o.value = y;
-      o.textContent = y;
-      selAno.appendChild(o);
-    }
-    selAno.value = now.getFullYear();
-  }
-
-  // Anos do histórico
-  const selHAno = document.getElementById('histAno');
-  if(selHAno){
-    selHAno.innerHTML = '';
-    for(let y = now.getFullYear() - 2; y <= now.getFullYear() + 1; y++){
-      const o = document.createElement('option');
-      o.value = y;
-      o.textContent = y;
-      selHAno.appendChild(o);
-    }
-    selHAno.value = now.getFullYear();
-  }
-
-  // Mês histórico
-  const selHMes = document.getElementById('histMes');
-  if(selHMes) selHMes.value = now.getMonth() + 1;
-
-  // Data de referência visível
-  const dh = document.getElementById('dataHojeDisplay');
-  if(dh) dh.textContent =
-    String(now.getDate()).padStart(2,'0') + '/' +
-    String(now.getMonth()+1).padStart(2,'0') + '/' +
-    now.getFullYear();
+  const selDia = document.getElementById('inDia'); if(selDia){ selDia.innerHTML=''; for(let i=1;i<=31;i++){const o=document.createElement('option');o.value=i;o.textContent=String(i).padStart(2,'0');selDia.appendChild(o);} selDia.value=now.getDate(); }
+  const selMes = document.getElementById('inMes'); if(selMes) selMes.value = now.getMonth() + 1;
+  const selAno = document.getElementById('inAno'); if(selAno){ selAno.innerHTML=''; for(let y=now.getFullYear()-2;y<=now.getFullYear()+1;y++){const o=document.createElement('option');o.value=y;o.textContent=y;selAno.appendChild(o);} selAno.value=now.getFullYear(); }
+  const selHAno = document.getElementById('histAno'); if(selHAno){ selHAno.innerHTML=''; for(let y=now.getFullYear()-2;y<=now.getFullYear()+1;y++){const o=document.createElement('option');o.value=y;o.textContent=y;selHAno.appendChild(o);} selHAno.value=now.getFullYear(); }
+  const selHMes = document.getElementById('histMes'); if(selHMes) selHMes.value = now.getMonth() + 1;
+  const dh = document.getElementById('dataHojeDisplay'); if(dh) dh.textContent = String(now.getDate()).padStart(2,'0') + '/' + String(now.getMonth()+1).padStart(2,'0') + '/' + now.getFullYear();
 }
 
 function updateDatetime(){
   const n=new Date();
   const dias=['DOM','SEG','TER','QUA','QUI','SEX','SÁB'];
   const ms=['JAN','FEV','MAR','ABR','MAI','JUN','JUL','AGO','SET','OUT','NOV','DEZ'];
-  document.getElementById('datetime').innerHTML=
-    dias[n.getDay()]+' '+String(n.getDate()).padStart(2,'0')+' '+ms[n.getMonth()]+' '+n.getFullYear()+
-    '  '+String(n.getHours()).padStart(2,'0')+':'+String(n.getMinutes()).padStart(2,'0')+':'+String(n.getSeconds()).padStart(2,'0')+
-    '<br>DADOS EM NUVEM — SUPABASE';
+  document.getElementById('datetime').innerHTML=dias[n.getDay()]+' '+String(n.getDate()).padStart(2,'0')+' '+ms[n.getMonth()]+' '+n.getFullYear()+'  '+String(n.getHours()).padStart(2,'0')+':'+String(n.getMinutes()).padStart(2,'0')+':'+String(n.getSeconds()).padStart(2,'0')+'<br>DADOS NO SERVIDOR — HELPCAD API';
 }
-setInterval(updateDatetime,1000);
-updateDatetime();
-
-// ============================================================
-// INIT
-// ============================================================
-// App iniciado via fazerLogin()
+setInterval(updateDatetime,1000); updateDatetime();
 </script>
 </body>
 </html>
